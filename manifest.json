@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Acumatica Trace Copier",
-  "version": "1.4.0",
-  "description": "Copy Acumatica trace exceptions to the clipboard as clean text for debugging with Claude or any AI assistant.",
+  "version": "1.5.1",
+  "description": "Copy Acumatica trace exceptions and slow SQL performance summaries to the clipboard for debugging with Claude or any AI assistant.",
   "permissions": ["activeTab", "clipboardWrite", "storage"],
   "options_ui": {
     "page": "options.html",
@@ -27,10 +27,17 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["prompts.js", "content.js"],
+      "js": ["prompts.js", "telemetry.js", "content.js"],
       "css": ["content.css"],
       "run_at": "document_idle",
       "all_frames": true
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["bridge.js"],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "world": "MAIN"
     }
   ]
 }

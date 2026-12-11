@@ -1,12 +1,18 @@
 (() => {
-  if (window.__acuCopyInjected) return;
-  window.__acuCopyInjected = true;
+  // Shared state across isolated-world scripts lives on globalThis, never on
+  // window (in Firefox isolated worlds globalThis !== window).
+  if (globalThis.__acuCopyInjected) return;
+  globalThis.__acuCopyInjected = true;
 
+  const AcuTrace = globalThis.AcuTrace || {};
   const SIGNATURE_RE = /Exception Type:|Last Requests|Stack Trace:/;
+  const BRIDGE_REQUEST = 'acu-trace-request';
+  const BRIDGE_RESPONSE = 'acu-trace-response';
 
-  // Upper bound on how many grid rows a single scan will select in turn. Each
-  // selection is a server round-trip, so an unbounded scan on a long-running
-  // trace would hammer the instance.
+  // Upper bound on how many grid rows the DOM fallback sweep will select in
+  // turn when telemetry JSON is unavailable. Each selection is a server
+  // round-trip, so an unbounded scan on a long-running trace would hammer the
+  // instance.
   const MAX_ROWS_TO_SCAN = 40;
 
   // ---------- clipboard ----------
@@ -19,12 +25,91 @@
       document.body.appendChild(ta);
       ta.focus();
       ta.select();
+      let ok = false;
       try {
-        document.execCommand('copy');
+        ok = document.execCommand('copy');
       } finally {
         ta.remove();
       }
+      if (!ok) throw new Error('Clipboard write failed');
     });
+  }
+
+  // ---------- button feedback ----------
+  const copyTimers = new Map();
+  function showCopiedButton(btn, originalLabel) {
+    if (!btn) return;
+    clearTimeout(copyTimers.get(btn));
+    if (btn.offsetWidth && !btn.classList.contains('acu-copied')) {
+      btn.style.minWidth = btn.offsetWidth + 'px';
+    }
+    btn.textContent = 'Copied \u2713';
+    btn.classList.add('acu-copied');
+    const timer = setTimeout(() => {
+      btn.textContent = originalLabel;
+      btn.classList.remove('acu-copied');
+      if (btn.style) btn.style.minWidth = '';
+      copyTimers.delete(btn);
+    }, 2000);
+    copyTimers.set(btn, timer);
+  }
+
+  // ---------- MAIN-world telemetry bridge ----------
+  function askBridge(telemetryUrl, timeoutMs = 8000) {
+    return new Promise(resolve => {
+      const id = 'acu-trace-' + Math.random().toString(36).slice(2);
+      function onMessage(event) {
+        if (event.source !== window) return;
+        const d = event.data;
+        if (!d || d.channel !== BRIDGE_RESPONSE || d.id !== id) return;
+        cleanup();
+        resolve(d.result || { ok: false, reason: 'empty-result' });
+      }
+      function cleanup() {
+        window.removeEventListener('message', onMessage);
+        clearTimeout(timer);
+      }
+      const timer = setTimeout(() => {
+        cleanup();
+        resolve({ ok: false, reason: 'bridge-timeout' });
+      }, timeoutMs);
+
+      window.addEventListener('message', onMessage);
+      window.postMessage({ channel: BRIDGE_REQUEST, id, telemetryUrl }, '*');
+    });
+  }
+
+  async function acquireTelemetry() {
+    const telemetry = AcuTrace.telemetry;
+    if (!telemetry) return { ok: false, reason: 'telemetry-module-missing' };
+    const telemetryUrl = telemetry.telemetryUrlFor(location.href);
+    const hasTraceView = !!document.querySelector('trace-view');
+    if (!telemetryUrl && !hasTraceView) {
+      return { ok: false, reason: 'not-modern-trace' };
+    }
+    return askBridge(telemetryUrl);
+  }
+
+  // ---------- AI redaction preference ----------
+  function getRedactForAi() {
+    return new Promise(resolve => {
+      try {
+        chrome.storage.sync.get({ redactForAi: true }, data => {
+          resolve(data ? data.redactForAi !== false : true);
+        });
+      } catch (e) {
+        resolve(true);
+      }
+    });
+  }
+
+  async function maybeRedactForAi(text) {
+    const enabled = await getRedactForAi();
+    if (!enabled || !AcuTrace.telemetry || !AcuTrace.telemetry.redactForAi) {
+      return { text, redacted: false, total: 0 };
+    }
+    const res = AcuTrace.telemetry.redactForAi(text);
+    return { text: res.text, redacted: true, total: res.total };
   }
 
   // ---------- toast ----------
@@ -368,7 +453,57 @@
   }
 
   // ---------- main actions ----------
-  async function copyAllExceptions(includeAiPrompt) {
+  async function writeClipboardAndConfirm(text, toastMsg, triggerBtn, originalLabel) {
+    try {
+      await copyToClipboard(text);
+    } catch (e) {
+      showToast('Could not copy to clipboard.', 4000);
+      return false;
+    }
+    showCopiedButton(triggerBtn, originalLabel);
+    showToast(toastMsg);
+    return true;
+  }
+
+  async function copyAllExceptions(includeAiPrompt, triggerBtn, originalLabel) {
+    // Fast path: read structured telemetry JSON directly from the Trace page's
+    // memory or apiweb/telemetry — instant, no row clicking, no 40-row cap.
+    const telRes = await acquireTelemetry();
+    if (telRes && telRes.ok && AcuTrace.telemetry) {
+      const extracted = AcuTrace.telemetry.extractExceptionsFromTelemetry(telRes.data, {
+        url: location.href,
+      });
+      if (extracted) {
+        if (extracted.count === 0) {
+          showToast(
+            `No exceptions found in ${extracted.scannedCount} request(s) on this page. Try "Pick element" instead.`,
+            6000
+          );
+          return;
+        }
+        let text = extracted.text;
+        let toastSuffix = '';
+        if (includeAiPrompt) {
+          const template = await getAiPrompt();
+          const prompt = fillPromptTemplate(template, extracted.primaryCtx, extracted.count);
+          const prepared = await maybeRedactForAi(`${prompt}\n\n${text}`);
+          text = prepared.text;
+          if (prepared.redacted) toastSuffix = ' (redacted)';
+        }
+        await writeClipboardAndConfirm(
+          text,
+          includeAiPrompt
+            ? `Copied ${extracted.count} exception(s) + AI prompt${toastSuffix}`
+            : `Copied ${extracted.count} exception(s) to clipboard`,
+          triggerBtn,
+          originalLabel
+        );
+        return;
+      }
+    }
+
+    // Fallback path: DOM extraction / row sweep for Classic Error.aspx,
+    // older builds without apiweb/telemetry, or static trace fixtures.
     await expandAll(document.body);
 
     let bodies;
@@ -489,19 +624,53 @@
     }
 
     let text = `${headerLines.join('\n')}\n\n${bodyText}`;
+    let toastSuffix = '';
 
     if (includeAiPrompt) {
       const template = await getAiPrompt();
       const prompt = fillPromptTemplate(template, primaryCtx, count);
-      text = `${prompt}\n\n${text}`;
+      const prepared = await maybeRedactForAi(`${prompt}\n\n${text}`);
+      text = prepared.text;
+      if (prepared.redacted) toastSuffix = ' (redacted)';
     }
 
-    await copyToClipboard(text);
-    showToast(
+    await writeClipboardAndConfirm(
+      text,
       includeAiPrompt
-        ? `Copied ${count} exception(s) + AI prompt`
-        : `Copied ${count} exception(s) to clipboard`
+        ? `Copied ${count} exception(s) + AI prompt${toastSuffix}`
+        : `Copied ${count} exception(s) to clipboard`,
+      triggerBtn,
+      originalLabel
     );
+  }
+
+  async function copyPerformance(includeAiPrompt, triggerBtn, originalLabel) {
+    const telRes = await acquireTelemetry();
+    if (!telRes || !telRes.ok || !AcuTrace.telemetry) {
+      showToast(
+        'SQL & performance summary requires the Modern Acumatica Trace screen. Use "Pick element" on older pages.',
+        5000
+      );
+      return;
+    }
+    const perf = AcuTrace.telemetry.extractPerformanceFromTelemetry(telRes.data, {
+      url: location.href,
+    });
+    if (!perf || perf.requestCount === 0) {
+      showToast('No requests recorded in this trace yet.', 4000);
+      return;
+    }
+    let text = includeAiPrompt ? AcuTrace.telemetry.formatPerformanceForAi(perf) : perf.text;
+    let toastSuffix = '';
+    if (includeAiPrompt) {
+      const prepared = await maybeRedactForAi(text);
+      text = prepared.text;
+      if (prepared.redacted) toastSuffix = ' (redacted)';
+    }
+    const msg = includeAiPrompt
+      ? `Copied ${perf.requestCount} request(s) & ${perf.sqlSampleCount} SQL sample(s) + AI prompt${toastSuffix}`
+      : `Copied ${perf.requestCount} request(s) & ${perf.sqlSampleCount} SQL sample(s)`;
+    await writeClipboardAndConfirm(text, msg, triggerBtn, originalLabel);
   }
 
   // ---------- picker mode ----------
@@ -563,14 +732,22 @@
     fabRoot = document.createElement('div');
     fabRoot.id = 'acu-copy-fab-root';
 
+    const mainLabel = '📋 Copy Exceptions';
     const mainBtn = document.createElement('button');
-    mainBtn.textContent = '📋 Copy Exceptions';
-    mainBtn.addEventListener('click', () => copyAllExceptions(false));
+    mainBtn.textContent = mainLabel;
+    mainBtn.addEventListener('click', () => copyAllExceptions(false, mainBtn, mainLabel));
 
+    const aiLabel = '🤖 Copy for AI';
     const aiBtn = document.createElement('button');
     aiBtn.className = 'acu-ai';
-    aiBtn.textContent = '🤖 Copy for AI';
-    aiBtn.addEventListener('click', () => copyAllExceptions(true));
+    aiBtn.textContent = aiLabel;
+    aiBtn.addEventListener('click', () => copyAllExceptions(true, aiBtn, aiLabel));
+
+    const perfLabel = '🐢 Copy SQL / Perf';
+    const perfBtn = document.createElement('button');
+    perfBtn.className = 'acu-perf';
+    perfBtn.textContent = perfLabel;
+    perfBtn.addEventListener('click', () => copyPerformance(false, perfBtn, perfLabel));
 
     const pickBtn = document.createElement('button');
     pickBtn.className = 'acu-secondary';
@@ -587,30 +764,71 @@
 
     fabRoot.appendChild(mainBtn);
     fabRoot.appendChild(aiBtn);
+    fabRoot.appendChild(perfBtn);
     fabRoot.appendChild(pickBtn);
     fabRoot.appendChild(closeBtn);
     document.body.appendChild(fabRoot);
   }
 
+  const TRACE_URL_RE = /\/Scripts\/Trace|\/Frames\/(?:Trace|Error)\.aspx|\/Error\.aspx|\/Scripts\/Error|\/ui\/error(?:[/?#]|$)|[?&]exceptionID=|sample-trace-page/i;
+  const TRACE_DOM_SELECTOR = 'trace-view, messages-panel, message-item .label-exception, tr[id^="grid_trace"]';
+  const OBSERVER_TTL_MS = 30000;
+
+  function isTraceUrl() {
+    return TRACE_URL_RE.test((location.pathname || '') + (location.search || ''));
+  }
+
+  // Cheap pre-gate so non-Acumatica pages never attach a MutationObserver or
+  // trigger a full-document text scan. The toolbar popup still works on any
+  // page as a manual fallback.
+  function couldBeTracePage() {
+    if (isTraceUrl()) return true;
+    if (document.querySelector(TRACE_DOM_SELECTOR)) return true;
+    if (document.querySelector('[aurelia-app]')) return true;
+    return false;
+  }
+
+  function looksLikeTraceScreen() {
+    if (document.querySelector(TRACE_DOM_SELECTOR)) return true;
+    // Only scan document text on pages whose URL already points at a trace or
+    // error route, and use textContent (not innerText) to avoid layout reflow.
+    if (isTraceUrl() && document.body) {
+      return SIGNATURE_RE.test(document.body.textContent || '');
+    }
+    return false;
+  }
+
   function checkAndInject() {
     if (fabRoot) return;
     if (!document.body) return;
-    if (SIGNATURE_RE.test(document.body.innerText || '')) {
+    if (looksLikeTraceScreen()) {
       injectFab();
     }
   }
 
-  checkAndInject();
-  let scanTimer = null;
-  const observer = new MutationObserver(() => {
-    if (fabRoot) {
-      observer.disconnect();
-      return;
+  if (couldBeTracePage()) {
+    checkAndInject();
+    if (!fabRoot) {
+      let scanTimer = null;
+      const observer = new MutationObserver(() => {
+        if (fabRoot) {
+          observer.disconnect();
+          return;
+        }
+        clearTimeout(scanTimer);
+        scanTimer = setTimeout(checkAndInject, 400);
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true });
+      // On ordinary Acumatica Aurelia screens that never mount a trace panel,
+      // stop observing once initial rendering has settled.
+      if (!isTraceUrl()) {
+        setTimeout(() => {
+          clearTimeout(scanTimer);
+          observer.disconnect();
+        }, OBSERVER_TTL_MS);
+      }
     }
-    clearTimeout(scanTimer);
-    scanTimer = setTimeout(checkAndInject, 400);
-  });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  }
 
   // ---------- messages from popup ----------
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -618,6 +836,10 @@
       copyAllExceptions(false);
     } else if (msg === 'copy-exceptions-ai') {
       copyAllExceptions(true);
+    } else if (msg === 'copy-performance') {
+      copyPerformance(false);
+    } else if (msg === 'copy-performance-ai') {
+      copyPerformance(true);
     } else if (msg === 'start-picker') {
       startPicking();
     }

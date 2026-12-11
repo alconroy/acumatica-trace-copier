@@ -40,6 +40,19 @@
   background: #6428c9;
 }
 
+#acu-copy-fab-root button.acu-perf {
+  background: #0f766e;
+}
+
+#acu-copy-fab-root button.acu-perf:hover {
+  background: #0d5f59;
+}
+
+#acu-copy-fab-root button.acu-copied,
+#acu-copy-fab-root button.acu-copied:hover {
+  background: #18864b;
+}
+
 #acu-copy-fab-root button.acu-secondary {
   background: #444;
   font-size: 12px;

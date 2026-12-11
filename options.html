@@ -9,6 +9,7 @@
 <form id="settings">
 <section class="ledger" id="copy-for-ai"><div class="ledger-head"><span class="num">01</span><h2>Copy for AI</h2><p>Copy for AI fills the placeholders from the trace grid and puts your prompt above the copied exceptions. No AI service is contacted.</p></div><div class="ledger-body">
 <label class="field"><span class="label">Prompt preset</span><select id="preset"></select></label>
+<label class="field"><span class="label">Enterprise AI privacy</span><span><input id="redact-for-ai" type="checkbox" checked> Redact sensitive data before Copy for AI (masks hostnames, usernames, emails, tenant names, GUIDs, IPs and SQL string literals locally)</span></label>
 <div class="field"><div class="field-head"><label class="label" for="prompt">Your prompt</label><button id="reset" class="ghost" type="button">Restore default prompt</button></div><textarea id="prompt" spellcheck="false" required></textarea></div>
 <div class="chips" id="placeholders"><span class="muted">Insert placeholder</span><button type="button" data-placeholder="screenId">{screenId}</button><button type="button" data-placeholder="command">{command}</button><button type="button" data-placeholder="requestType">{requestType}</button><button type="button" data-placeholder="count">{count}</button><button type="button" data-placeholder="url">{url}</button></div>
 <figure class="preview"><figcaption><span>Clipboard preview</span><span class="muted">Sample values &middot; SO301000</span></figcaption><div id="prompt-preview"></div><pre id="context-preview">Acumatica Trace &mdash; 2 exception(s)
@@ -20,8 +21,8 @@ Captured: 2026-01-01T09:14:22.418Z
 PX.Data.PXException: Error: ...</pre></figure>
 </div></section>
 <section class="ledger" id="about"><div class="ledger-head"><span class="num">02</span><h2>About &amp; privacy</h2></div><div class="ledger-body">
-<ul class="trust"><li>Local processing</li><li>No telemetry</li><li>No credentials</li><li>No network calls</li></ul>
-<p class="muted">The extension reads the trace page you are on and writes to your clipboard. Nothing leaves your device.</p>
+<ul class="trust"><li>Local processing</li><li>No telemetry</li><li>No credentials</li><li>No external servers</li></ul>
+<p class="muted">The extension reads the trace page you are on (with a read-only same-origin fallback to your own Acumatica site's telemetry endpoint if needed) and writes to your clipboard. Nothing is sent to the developer or any third party.</p>
 <p class="muted">Built and supported by Acugen Consulting, an Acumatica Services Partner. Not an Acumatica product.</p>
 </div></section>
 <section class="ledger" id="tools"><div class="ledger-head"><span class="num">03</span><h2>Other free tools</h2></div><div class="ledger-body tools">

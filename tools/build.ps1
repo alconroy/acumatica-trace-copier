@@ -86,20 +86,24 @@ $GeckoMinVersion = '140.0'
 
 # AMO requires every new extension to declare what personal data it collects or
 # transmits (mandatory for new submissions from 2025-11-03). This extension
-# collects and transmits nothing: there is no fetch, no XHR and no network call
-# anywhere in the codebase, copied text goes only to the user's own clipboard,
-# and the saved AI prompt and appearance preference are browser-native
-# storage.sync of the user's own settings -- none of it leaves the device. "none" is the value Mozilla defines
-# for that case and it is mutually exclusive with every other value.
+# collects and transmits nothing to the developer or any third party: on a
+# Modern Acumatica Trace screen it reads the trace JSON already loaded into
+# browser memory, with a same-origin read-only GET fallback to the user's own
+# site's apiweb/telemetry endpoint only when the user clicks a copy action.
+# Copied text goes only to the user's own clipboard, and the saved AI prompt
+# and appearance preference are browser-native storage.sync of the user's own
+# settings -- nothing leaves the user's browser to the developer or any third
+# party. "none" is Mozilla's value for that case and matches PRIVACY.md.
 #
 # This is a disclosure you are attesting to. Revisit it the moment the extension
-# gains any network call, telemetry, or off-device storage.
+# gains any external network call, telemetry, or off-device storage.
 $GeckoDataCollection = 'none'
 
 # Everything that ships. Listed explicitly rather than globbing the repo so the
 # working files (inspection.txt, MARKETING_BRIEF.md, store-assets\, ...) can
 # never leak into a published package.
 $PayloadFiles = @(
+    'bridge.js',
     'content.css',
     'content.js',
     'options.css',
@@ -107,7 +111,8 @@ $PayloadFiles = @(
     'options.js',
     'popup.html',
     'popup.js',
-    'prompts.js'
+    'prompts.js',
+    'telemetry.js'
 )
 $PayloadDirs = @(
     'icons',
@@ -334,6 +339,28 @@ if ([string]::IsNullOrWhiteSpace($version)) {
 
 if ($parsed.PSObject.Properties.Name -contains 'browser_specific_settings') {
     throw 'manifest.json already contains browser_specific_settings. The source manifest is meant to stay Chrome-shaped; the Firefox block is added by this script.'
+}
+
+# Verify every script/CSS referenced by manifest content_scripts ships, and
+# that isolated-world scripts never share state on `window` (breaks Firefox).
+foreach ($cs in $parsed.content_scripts) {
+    $props = $cs.PSObject.Properties.Name
+    $isMain = ($props -contains 'world') -and ($cs.world -eq 'MAIN')
+    $files = @()
+    if ($props -contains 'js')  { $files += @($cs.js) }
+    if ($props -contains 'css') { $files += @($cs.css) }
+    foreach ($f in $files) {
+        if (-not $f) { continue }
+        if ($PayloadFiles -notcontains $f) {
+            throw "manifest.json references '$f' in content_scripts, but it is missing from `$PayloadFiles in tools/build.ps1."
+        }
+        if (-not $isMain -and $f.EndsWith('.js')) {
+            $srcText = Get-Content (Join-Path $RepoRoot $f) -Raw
+            if ($srcText -match '\bwindow\.(AcuTrace|__acuCopyInjected)\b') {
+                throw "Isolated-world script '$f' accesses shared state via window.$($Matches[1]). Use globalThis instead (Firefox sandbox isolation)."
+            }
+        }
+    }
 }
 
 $firefoxManifest = New-FirefoxManifest -SourceText $chromeManifest

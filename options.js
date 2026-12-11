@@ -37,11 +37,12 @@ const WEBSITE = 'https://www.acugenconsulting.com/';
 
 const presetSelect = document.getElementById('preset');
 const promptArea = document.getElementById('prompt');
+const redactBox = document.getElementById('redact-for-ai');
 const statusEl = document.getElementById('status');
 const dirtyEl = document.getElementById('dirty');
 const previewEl = document.getElementById('prompt-preview');
 
-let saved = { prompt: '', theme: 'system' };
+let saved = { prompt: '', theme: 'system', redactForAi: true };
 
 // ---------------------------------------------------------------- presets --
 
@@ -77,11 +78,11 @@ function renderPreview() {
 
 const themeInputs = Array.from(document.querySelectorAll('input[name=theme]'));
 const currentTheme = () => (themeInputs.find(input => input.checked) || { value: 'system' }).value;
-const snapshot = () => ({ prompt: promptArea.value.trim(), theme: currentTheme() });
+const snapshot = () => ({ prompt: promptArea.value.trim(), theme: currentTheme(), redactForAi: !!(redactBox && redactBox.checked) });
 
 function refresh() {
   const now = snapshot();
-  dirtyEl.hidden = now.prompt === saved.prompt && now.theme === saved.theme;
+  dirtyEl.hidden = now.prompt === saved.prompt && now.theme === saved.theme && now.redactForAi === saved.redactForAi;
   if (!dirtyEl.hidden && statusEl.textContent === 'Settings saved.') statusEl.textContent = '';
   renderPreview();
 }
@@ -105,6 +106,7 @@ presetSelect.addEventListener('change', () => {
 });
 
 promptArea.addEventListener('input', () => { matchPreset(); refresh(); });
+if (redactBox) redactBox.addEventListener('change', refresh);
 
 document.querySelectorAll('[data-placeholder]').forEach(button => button.addEventListener('click', () => {
   const token = '{' + button.dataset.placeholder + '}';
@@ -128,13 +130,14 @@ document.getElementById('settings').addEventListener('submit', event => {
     return;
   }
   const theme = currentTheme();
-  chrome.storage.sync.set({ aiPrompt: text, theme: theme }, () => {
+  const redactForAi = !!(redactBox && redactBox.checked);
+  chrome.storage.sync.set({ aiPrompt: text, theme: theme, redactForAi: redactForAi }, () => {
     const error = chrome.runtime.lastError;
     if (error) {
       statusEl.textContent = error.message || String(error);
       return;
     }
-    saved = { prompt: text, theme: theme };
+    saved = { prompt: text, theme: theme, redactForAi: redactForAi };
     statusEl.textContent = 'Settings saved.';
     refresh();
   });
@@ -142,10 +145,11 @@ document.getElementById('settings').addEventListener('submit', event => {
 
 // ------------------------------------------------------------------- load --
 
-chrome.storage.sync.get({ aiPrompt: ACU_DEFAULT_PROMPT, theme: 'system' }, data => {
+chrome.storage.sync.get({ aiPrompt: ACU_DEFAULT_PROMPT, theme: 'system', redactForAi: true }, data => {
   promptArea.value = (data && data.aiPrompt) || ACU_DEFAULT_PROMPT;
   const theme = data && (data.theme === 'light' || data.theme === 'dark') ? data.theme : 'system';
   themeInputs.forEach(input => { input.checked = input.value === theme; });
+  if (redactBox) redactBox.checked = data ? data.redactForAi !== false : true;
   applyTheme(theme);
   matchPreset();
   saved = snapshot();

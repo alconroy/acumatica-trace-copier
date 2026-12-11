@@ -30,6 +30,9 @@
   button.ai {
     background: #7c3aed;
   }
+  button.perf {
+    background: #0f766e;
+  }
   button.secondary {
     background: #444;
   }
@@ -56,6 +59,18 @@
     margin: 8px 0 0;
     line-height: 1.4;
   }
+  .redact-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: #333;
+    margin: 2px 0 8px;
+    cursor: pointer;
+  }
+  .redact-row input {
+    margin: 0;
+  }
   #status {
     font-size: 11px;
     color: #1a73e8;
@@ -65,11 +80,14 @@
 </head>
 <body>
   <h1>Acumatica Trace Copier</h1>
+  <label class="redact-row"><input type="checkbox" id="redactForAi" checked><span>🔒 Redact sensitive data for AI</span></label>
   <button id="copyAll">📋 Copy All Exceptions</button>
-  <button id="copyAi" class="ai">🤖 Copy for AI</button>
+  <button id="copyAi" class="ai">🤖 Copy Exceptions for AI</button>
+  <button id="copyPerf" class="perf">🐢 Copy Slow SQL &amp; Perf</button>
+  <button id="copyPerfAi" class="ai">⚡ Copy Perf for AI</button>
   <button id="pick" class="secondary">🎯 Pick Element</button>
   <div id="status"></div>
-  <p>On an Acumatica trace page, a floating button also appears automatically. "Copy for AI" adds your configurable prompt above the trace. "Pick Element" lets you click any panel (Messages, SQL, a single exception) to copy just that.</p>
+  <p>On an Acumatica trace page, a floating button also appears automatically. "Copy for AI" adds your configurable prompt above the trace. "Slow SQL &amp; Perf" captures slowest requests and SQL queries with stack traces.</p>
   <div class="footer">
     <a href="#" id="openOptions" class="settings">⚙️ AI prompt settings</a>
     <a href="https://www.acugenconsulting.com/products" target="_blank" rel="noopener" class="settings">🎬 See our Acumatica products</a>

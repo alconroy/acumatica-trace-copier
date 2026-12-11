@@ -8,7 +8,7 @@ Built and supported by Acugen Consulting, an Acumatica Services Partner. Not an 
 
 ### Chrome
 
-[Check here to download from Chrome Web Store](https://tinyurl.com/AcumaticaTraceCopier)
+[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/acumatica-trace-copier/emccpcookggdgpihjoniaajoknmlhhmb)
 
 **From source (developer mode):**
 
@@ -21,7 +21,7 @@ Built and supported by Acugen Consulting, an Acumatica Services Partner. Not an 
 
 ### Microsoft Edge
 
-Not yet listed on the Microsoft Edge Add-ons store — a link will be added here once it's submitted and clears certification.
+[Install from Microsoft Edge Add-ons](https://microsoftedge.microsoft.com/addons/detail/acumatica-trace-copier/eoogiibhkdmpiidnnldnbnpodphpmnmb)
 
 **From source (developer mode):**
 
@@ -36,9 +36,9 @@ Edge is Chromium, and every extension API this uses (`storage`, `runtime`, `tabs
 
 ### Firefox
 
-Submitted to addons.mozilla.org and awaiting review — a listing link will be added here once it's approved.
+[Install from Firefox Add-ons](https://addons.mozilla.org/en-US/firefox/addon/acumatica-trace-copier/)
 
-Until then, install from source: run the [build](#building), then open `about:debugging` → **This Firefox** → **Load Temporary Add-on** and select `dist\firefox\manifest.json`. Note that a temporary add-on is removed when Firefox restarts.
+**From source:** run the [build](#building), then open `about:debugging` → **This Firefox** → **Load Temporary Add-on** and select `dist\firefox\manifest.json`. Note that a temporary add-on is removed when Firefox restarts.
 
 Load `dist\firefox\`, **not the repo root** — see the note under [Building](#building) for why.
 
@@ -66,19 +66,22 @@ Desktop Firefox only. There is deliberately no `gecko_android` key, the absence 
 
 ## Use
 
-On an Acumatica trace page (any page containing "Exception Type:", "Stack Trace:", or "Last Requests"), a floating button appears bottom-right:
+On an Acumatica trace page (`Scripts/Trace/index.html`, Classic `Error.aspx`, or any page matching trace markers), a floating button appears bottom-right:
 
-- **📋 Copy Exceptions** — auto-expands all "Show more" links and the "Expand All" toggle, finds every exception block, and copies them all as numbered plain text.
-- **🤖 Copy for AI** — same as above, but prepends your configurable AI prompt so the result is ready to paste straight into Claude or any AI assistant.
+- **📋 Copy Exceptions** — reads every exception across all recorded requests (including first-chance exceptions) and copies them grouped per request, along with the Acumatica version and published customization names when exposed by the trace.
+- **🤖 Copy for AI** — same as above, prepending your configurable AI prompt so the result is ready to paste straight into Claude or any AI assistant.
+- **🐢 Copy SQL / Perf** — summarizes the slowest requests (Total, Server, CPU, SQL, Wait time, query & row counts) and the slowest SQL queries with table lists, SQL statements, N+1 execution flags, and trimmed C# stack traces. The toolbar popup also offers **⚡ Copy Perf for AI**.
 - **🎯 Pick element** — crosshair mode; click any panel (Messages tab, SQL tab, a single exception card, an iframe body, etc.) to copy just that element's text. Press Esc to cancel.
 
 The toolbar icon opens the same actions as a popup, useful if the floating button was dismissed or the trace panel is inside an iframe.
 
+### How trace capture works
+
+On the Modern Acumatica Trace screen (`Scripts/Trace/index.html`), `bridge.js` reads the structured telemetry JSON already loaded into browser memory by Acumatica's `<trace-view>` component (or `window.telemetryData` for exported HTML traces) — instant, zero extra server round-trips, and no 40-row cap. If in-memory data isn't found, it falls back to one same-origin read of `apiweb/telemetry`, and on Classic `Error.aspx` / older builds it falls back to the DOM/row-sweep extractor.
+
 ### Request context
 
-On the trace screen, the copied header also includes which request caused the error — screen ID, request type, command, start time and duration — read from the trace request grid. If the row you have selected is the errored one, that row is used; otherwise the extension falls back to the rows flagged with errors, and lists all of them if there's more than one.
-
-Acumatica only renders the details panel for the row you have selected, so if the errored request isn't the selected one, its exceptions aren't in the page at all. In that case the extension selects each errored row automatically, waits for the panel to load (switching to the EXCEPTIONS tab if needed), and copies every errored request's exceptions in one go, grouped per request. If the panel doesn't load in time, a toast tells you which row to click manually.
+Every copied trace header includes the Acumatica version, published customization names (when present in telemetry), and per-request screen ID, request type, command, start time, and duration.
 
 ### AI prompt settings
 
@@ -112,5 +115,6 @@ See [PRIVACY.md](PRIVACY.md). Short version: nothing is collected, stored, or tr
 
 ## Also from Acugen Consulting
 
-- [Acumatica Audit Trail Analyzer](https://github.com/alconroy/acumatica-audit-trail-analyzer): your audit trail, in English. Free for Chrome, Edge and Firefox. https://github.com/alconroy/acumatica-audit-trail-analyzer
-- [Lumi for Acumatica](https://www.acugenconsulting.com/products/lumi): see what matters, instantly. A licensed product for Acumatica, with a free 30-day trial. https://www.acugenconsulting.com/products/lumi
+- [Acumatica Power Tools](https://github.com/alconroy/acumatica-power-tools): inspect fields, label environments, jump to developer screens, run upgrade tests and inspect customization packages on any Acumatica site. Free for Chrome, Edge and Firefox.
+- [Acumatica Audit Trail Analyzer](https://github.com/alconroy/acumatica-audit-trail-analyzer): your audit trail, in English. Free for Chrome, Edge and Firefox.
+- [Lumi for Acumatica](https://www.acugenconsulting.com/products/lumi): see what matters, instantly. A licensed product for Acumatica, with a free 30-day trial.
