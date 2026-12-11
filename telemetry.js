@@ -26,7 +26,17 @@
   const DEFAULT_MAX_SQL_SAMPLES = 15;
   const DEFAULT_MAX_REQUESTS = 10;
   const DEFAULT_STACK_LINES = 25;
+  const DEFAULT_SLOW_SQL_MS = 100;
   const N_PLUS_ONE_EXECUTIONS = 10;
+
+  function sanitizeThresholds(opts) {
+    const o = opts || {};
+    const rawSlow = Number(o.slowSqlMs);
+    const slowSqlMs = Number.isFinite(rawSlow) && rawSlow >= 0 ? Math.round(rawSlow) : DEFAULT_SLOW_SQL_MS;
+    const rawN1 = Number(o.nPlusOneExecutions);
+    const nPlusOneExecutions = Number.isFinite(rawN1) && rawN1 >= 2 ? Math.round(rawN1) : N_PLUS_ONE_EXECUTIONS;
+    return { slowSqlMs, nPlusOneExecutions };
+  }
 
   function str(v) {
     return v == null ? '' : String(v).trim();
@@ -211,6 +221,7 @@
     const maxSql = options.maxSqlSamples || DEFAULT_MAX_SQL_SAMPLES;
     const maxReq = options.maxRequests || DEFAULT_MAX_REQUESTS;
     const maxStackLines = options.maxStackLines || DEFAULT_STACK_LINES;
+    const thresholds = sanitizeThresholds(options);
     const incidents = data.incidents;
 
     if (incidents.length === 0) {
@@ -254,7 +265,10 @@
     const primaryCtx = rankedRequests[0].ctx;
 
     const totalSqlMs = allSql.reduce((sum, s) => sum + s.time, 0);
-    const nPlusOneCount = allSql.filter(s => s.executions >= N_PLUS_ONE_EXECUTIONS).length;
+    const nPlusOneCount = allSql.filter(s => s.executions >= thresholds.nPlusOneExecutions).length;
+    const slowSqlCount = thresholds.slowSqlMs > 0
+      ? allSql.filter(s => s.time >= thresholds.slowSqlMs).length
+      : 0;
 
     const headerLines = [
       `Acumatica Trace Performance & SQL Summary — ${incidents.length} request(s), ${allSql.length} SQL sample(s)`,
@@ -262,8 +276,11 @@
     if (str(data.version)) headerLines.push(`Acumatica Version: ${str(data.version)}`);
     if (str(data.customization)) headerLines.push(`Customizations: ${str(data.customization)}`);
     if (allSql.length > 0) {
-      const nNote = nPlusOneCount > 0 ? ` | ${nPlusOneCount} repeated query group(s) (>=${N_PLUS_ONE_EXECUTIONS}x)` : '';
-      headerLines.push(`Sampled SQL Time Total: ${Math.round(totalSqlMs)} ms${nNote}`);
+      const notes = [];
+      if (slowSqlCount > 0) notes.push(`${slowSqlCount} slow query sample(s) (>=${thresholds.slowSqlMs} ms)`);
+      if (nPlusOneCount > 0) notes.push(`${nPlusOneCount} repeated query group(s) (>=${thresholds.nPlusOneExecutions}x)`);
+      const extra = notes.length ? ` | ${notes.join(' | ')}` : '';
+      headerLines.push(`Sampled SQL Time Total: ${Math.round(totalSqlMs)} ms${extra}`);
     }
     if (url) headerLines.push(`URL: ${url}`);
     headerLines.push(`Captured: ${capturedAt}`);
@@ -281,7 +298,10 @@
     if (topSql.length > 0) {
       const sqlBlocks = topSql.map((s, i) => {
         const reqLabel = [s.ctx.screenId || '(no screen)', s.ctx.command].filter(Boolean).join(' · ');
-        const flag = s.executions >= N_PLUS_ONE_EXECUTIONS ? ' [HIGH EXECUTIONS / POSSIBLE N+1]' : '';
+        const flagParts = [];
+        if (s.executions >= thresholds.nPlusOneExecutions) flagParts.push('[HIGH EXECUTIONS / POSSIBLE N+1]');
+        if (thresholds.slowSqlMs > 0 && s.time >= thresholds.slowSqlMs) flagParts.push(`[SLOW >=${thresholds.slowSqlMs}ms]`);
+        const flag = flagParts.length ? ' ' + flagParts.join(' ') : '';
         const meta = [
           `--- SQL #${i + 1} of ${topSql.length} (${s.time} ms, ${s.executions} exec, ${s.rows} row(s))${flag} ---`,
           `Request: ${reqLabel}`,
@@ -300,6 +320,8 @@
       requestCount: incidents.length,
       sqlSampleCount: allSql.length,
       nPlusOneCount,
+      slowSqlCount,
+      thresholds,
       primaryCtx,
       text: `${headerLines.join('\n')}\n\n${sections.join('\n\n')}`,
     };
@@ -426,6 +448,127 @@
     };
   }
 
+  // ---------- formula-safe CSV export ----------
+  function csvCell(value) {
+    let s = value == null ? '' : String(value);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  }
+
+  function telemetryCsvFilename(data, now) {
+    const d = now instanceof Date ? now : new Date();
+    const stamp = d.toISOString().slice(0, 10);
+    const firstScreen = (data && Array.isArray(data.incidents) && data.incidents.find(i => str(i && i.screenId)))
+      ? str(data.incidents.find(i => str(i && i.screenId)).screenId)
+      : 'trace';
+    const safe = firstScreen.replace(/[^A-Za-z0-9_-]/g, '') || 'trace';
+    return `acumatica-trace-${safe}-${stamp}.csv`;
+  }
+
+  /**
+   * Build a formula-safe RFC 4180 CSV containing all exceptions and SQL samples
+   * from a telemetry payload, applying configured slowSqlMs & nPlusOneExecutions
+   * thresholds for the Flags column.
+   */
+  function extractCsvFromTelemetry(data, opts) {
+    if (!data || !Array.isArray(data.incidents)) return null;
+    const options = opts || {};
+    const thresholds = sanitizeThresholds(options);
+    const maxStackLines = options.maxStackLines || DEFAULT_STACK_LINES;
+    const headers = [
+      'Type',
+      'Screen ID',
+      'Request Type',
+      'Command',
+      'Started',
+      'Request Duration (ms)',
+      'SQL Time (ms)',
+      'Executions',
+      'Rows',
+      'Flags',
+      'Exception Type / Tables',
+      'Message / SQL',
+      'Stack Trace',
+    ];
+
+    const rows = [];
+    let exceptionCount = 0;
+    let sqlCount = 0;
+
+    for (const inc of data.incidents) {
+      const ctx = incidentContext(inc);
+      const msgs = Array.isArray(inc && inc.messages) ? inc.messages : [];
+      const seenEx = new Set();
+      for (const msg of msgs) {
+        if (!isExceptionMessage(msg)) continue;
+        const key = `${str(msg.exceptionType)}|${str(msg.message)}|${str(msg.stackTrace)}`;
+        if (seenEx.has(key)) continue;
+        seenEx.add(key);
+        exceptionCount++;
+        const exType = str(msg.exceptionType) || str(msg.eventType) || '(unknown exception)';
+        const dac = str(msg.dacDescriptorInfo);
+        const msgText = dac ? `[${dac}] ${str(msg.message)}`.trim() : str(msg.message);
+        rows.push([
+          'Exception',
+          ctx.screenId,
+          ctx.requestType,
+          ctx.command,
+          str(msg.startTime) || ctx.startTime,
+          ctx.duration,
+          '',
+          num(msg.count) ?? 1,
+          '',
+          'Exception',
+          exType,
+          msgText,
+          trimStack(msg.stackTrace, maxStackLines),
+        ]);
+      }
+
+      const samples = Array.isArray(inc && inc.sqlSamples) ? inc.sqlSamples : [];
+      for (const s of samples) {
+        const time = num(s && s.time) ?? 0;
+        const executions = num(s && s.executions) ?? 1;
+        const rowCount = num(s && s.rows) ?? 0;
+        const sqlText = str(s && s.sqlText);
+        const tableList = str(s && s.tableList);
+        if (!sqlText && !tableList && time === 0) continue;
+        sqlCount++;
+        const flags = [];
+        if (executions >= thresholds.nPlusOneExecutions) flags.push(`N+1 (>=${thresholds.nPlusOneExecutions}x)`);
+        if (thresholds.slowSqlMs > 0 && time >= thresholds.slowSqlMs) flags.push(`Slow (>=${thresholds.slowSqlMs}ms)`);
+        rows.push([
+          'SQL',
+          ctx.screenId,
+          ctx.requestType,
+          ctx.command,
+          ctx.startTime,
+          ctx.duration,
+          time,
+          executions,
+          rowCount,
+          flags.join('; '),
+          tableList,
+          sqlText,
+          trimStack(s && s.stackTrace, maxStackLines),
+        ]);
+      }
+    }
+
+    const lines = [headers.map(csvCell).join(',')].concat(
+      rows.map(r => r.map(csvCell).join(','))
+    );
+    return {
+      rowCount: rows.length,
+      exceptionCount,
+      sqlCount,
+      thresholds,
+      filename: telemetryCsvFilename(data, options.now),
+      csv: lines.join('\r\n') + '\r\n',
+    };
+  }
+
   AcuTrace.telemetry = {
     telemetryUrlFor,
     incidentContext,
@@ -435,9 +578,14 @@
     extractExceptionsFromTelemetry,
     extractPerformanceFromTelemetry,
     formatPerformanceForAi,
+    extractCsvFromTelemetry,
+    telemetryCsvFilename,
+    csvCell,
+    sanitizeThresholds,
     redactUrl,
     redactForAi,
     PERF_AI_PROMPT,
+    DEFAULT_SLOW_SQL_MS,
     N_PLUS_ONE_EXECUTIONS,
   };
 });

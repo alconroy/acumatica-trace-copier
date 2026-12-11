@@ -37,13 +37,13 @@
 
   // ---------- button feedback ----------
   const copyTimers = new Map();
-  function showCopiedButton(btn, originalLabel) {
+  function showActionFeedback(btn, originalLabel, feedbackLabel) {
     if (!btn) return;
     clearTimeout(copyTimers.get(btn));
     if (btn.offsetWidth && !btn.classList.contains('acu-copied')) {
       btn.style.minWidth = btn.offsetWidth + 'px';
     }
-    btn.textContent = 'Copied \u2713';
+    btn.textContent = feedbackLabel || 'Copied \u2713';
     btn.classList.add('acu-copied');
     const timer = setTimeout(() => {
       btn.textContent = originalLabel;
@@ -52,6 +52,9 @@
       copyTimers.delete(btn);
     }, 2000);
     copyTimers.set(btn, timer);
+  }
+  function showCopiedButton(btn, originalLabel) {
+    showActionFeedback(btn, originalLabel, 'Copied \u2713');
   }
 
   // ---------- MAIN-world telemetry bridge ----------
@@ -90,22 +93,53 @@
     return askBridge(telemetryUrl);
   }
 
-  // ---------- AI redaction preference ----------
-  function getRedactForAi() {
+  // ---------- AI redaction & performance settings (with optional managed policy) ----------
+  function readManagedPolicy() {
     return new Promise(resolve => {
       try {
-        chrome.storage.sync.get({ redactForAi: true }, data => {
-          resolve(data ? data.redactForAi !== false : true);
+        if (!chrome.storage || !chrome.storage.managed || typeof chrome.storage.managed.get !== 'function') {
+          resolve({});
+          return;
+        }
+        chrome.storage.managed.get(['redactForAi'], data => {
+          if (chrome.runtime && chrome.runtime.lastError) {
+            resolve({});
+            return;
+          }
+          resolve(data || {});
         });
       } catch (e) {
-        resolve(true);
+        resolve({});
       }
     });
   }
 
+  async function getTraceSettings() {
+    const [syncData, managed] = await Promise.all([
+      new Promise(resolve => {
+        try {
+          chrome.storage.sync.get({
+            redactForAi: false,
+            slowSqlMs: 100,
+            nPlusOneExecutions: 10,
+          }, data => resolve(data || {}));
+        } catch (e) {
+          resolve({});
+        }
+      }),
+      readManagedPolicy(),
+    ]);
+    const managedRedaction = managed && managed.redactForAi === true;
+    return {
+      redactForAi: managedRedaction ? true : syncData.redactForAi === true,
+      slowSqlMs: syncData.slowSqlMs,
+      nPlusOneExecutions: syncData.nPlusOneExecutions,
+    };
+  }
+
   async function maybeRedactForAi(text) {
-    const enabled = await getRedactForAi();
-    if (!enabled || !AcuTrace.telemetry || !AcuTrace.telemetry.redactForAi) {
+    const settings = await getTraceSettings();
+    if (!settings.redactForAi || !AcuTrace.telemetry || !AcuTrace.telemetry.redactForAi) {
       return { text, redacted: false, total: 0 };
     }
     const res = AcuTrace.telemetry.redactForAi(text);
@@ -653,8 +687,11 @@
       );
       return;
     }
+    const settings = await getTraceSettings();
     const perf = AcuTrace.telemetry.extractPerformanceFromTelemetry(telRes.data, {
       url: location.href,
+      slowSqlMs: settings.slowSqlMs,
+      nPlusOneExecutions: settings.nPlusOneExecutions,
     });
     if (!perf || perf.requestCount === 0) {
       showToast('No requests recorded in this trace yet.', 4000);
@@ -671,6 +708,42 @@
       ? `Copied ${perf.requestCount} request(s) & ${perf.sqlSampleCount} SQL sample(s) + AI prompt${toastSuffix}`
       : `Copied ${perf.requestCount} request(s) & ${perf.sqlSampleCount} SQL sample(s)`;
     await writeClipboardAndConfirm(text, msg, triggerBtn, originalLabel);
+  }
+
+  async function exportTelemetryCsv(triggerBtn, originalLabel) {
+    const telRes = await acquireTelemetry();
+    if (!telRes || !telRes.ok || !AcuTrace.telemetry || !AcuTrace.telemetry.extractCsvFromTelemetry) {
+      showToast(
+        'CSV export requires the Modern Acumatica Trace screen telemetry.',
+        5000
+      );
+      return;
+    }
+    const settings = await getTraceSettings();
+    const out = AcuTrace.telemetry.extractCsvFromTelemetry(telRes.data, {
+      slowSqlMs: settings.slowSqlMs,
+      nPlusOneExecutions: settings.nPlusOneExecutions,
+    });
+    if (!out || out.rowCount === 0) {
+      showToast('No exceptions or SQL samples recorded in this trace to export.', 4000);
+      return;
+    }
+    try {
+      const blob = new Blob(['\uFEFF' + out.csv], { type: 'text/csv;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = out.filename;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+      showActionFeedback(triggerBtn, originalLabel, 'Exported \u2713');
+      showToast(`Exported ${out.exceptionCount} exception(s) & ${out.sqlCount} SQL sample(s) to CSV`);
+    } catch (e) {
+      showToast('Could not export CSV file.', 4000);
+    }
   }
 
   // ---------- picker mode ----------
@@ -749,6 +822,12 @@
     perfBtn.textContent = perfLabel;
     perfBtn.addEventListener('click', () => copyPerformance(false, perfBtn, perfLabel));
 
+    const csvLabel = '⬇ Export CSV';
+    const csvBtn = document.createElement('button');
+    csvBtn.className = 'acu-secondary';
+    csvBtn.textContent = csvLabel;
+    csvBtn.addEventListener('click', () => exportTelemetryCsv(csvBtn, csvLabel));
+
     const pickBtn = document.createElement('button');
     pickBtn.className = 'acu-secondary';
     pickBtn.textContent = '🎯 Pick element';
@@ -765,6 +844,7 @@
     fabRoot.appendChild(mainBtn);
     fabRoot.appendChild(aiBtn);
     fabRoot.appendChild(perfBtn);
+    fabRoot.appendChild(csvBtn);
     fabRoot.appendChild(pickBtn);
     fabRoot.appendChild(closeBtn);
     document.body.appendChild(fabRoot);
@@ -840,6 +920,8 @@
       copyPerformance(false);
     } else if (msg === 'copy-performance-ai') {
       copyPerformance(true);
+    } else if (msg === 'export-csv') {
+      exportTelemetryCsv();
     } else if (msg === 'start-picker') {
       startPicking();
     }

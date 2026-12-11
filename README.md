@@ -70,7 +70,8 @@ On an Acumatica trace page (`Scripts/Trace/index.html`, Classic `Error.aspx`, or
 
 - **📋 Copy Exceptions** — reads every exception across all recorded requests (including first-chance exceptions) and copies them grouped per request, along with the Acumatica version and published customization names when exposed by the trace.
 - **🤖 Copy for AI** — same as above, prepending your configurable AI prompt so the result is ready to paste straight into Claude or any AI assistant.
-- **🐢 Copy SQL / Perf** — summarizes the slowest requests (Total, Server, CPU, SQL, Wait time, query & row counts) and the slowest SQL queries with table lists, SQL statements, N+1 execution flags, and trimmed C# stack traces. The toolbar popup also offers **⚡ Copy Perf for AI**.
+- **🐢 Copy SQL / Perf** — summarizes the slowest requests (Total, Server, CPU, SQL, Wait time, query & row counts) and the slowest SQL queries with table lists, SQL statements, configurable slow-SQL & N+1 execution flags, and trimmed C# stack traces. The toolbar popup also offers **⚡ Copy Perf for AI**.
+- **⬇ Export CSV** — downloads a formula-safe CSV of all captured exceptions and SQL samples directly from browser memory for performance-tuning tickets and spreadsheets.
 - **🎯 Pick element** — crosshair mode; click any panel (Messages tab, SQL tab, a single exception card, an iframe body, etc.) to copy just that element's text. Press Esc to cancel.
 
 The toolbar icon opens the same actions as a popup, useful if the floating button was dismissed or the trace panel is inside an iframe.
@@ -97,7 +98,19 @@ Placeholders are filled in from the trace page at copy time:
 | `{count}` | Number of exceptions captured |
 | `{url}` | The page URL |
 
-The prompt is saved via `storage.sync`, so it follows you across profiles signed into the same account — a Google account in Chrome, a Microsoft account in Edge, a Firefox Account in Firefox.
+The prompt, performance thresholds, and preferences are saved via `storage.sync`, so they follow you across profiles signed into the same account — a Google account in Chrome, a Microsoft account in Edge, a Firefox Account in Firefox.
+
+### Enterprise managed policy (`storage.managed`)
+
+**Redact sensitive data for AI** is opt-in (off by default). IT administrators deploying across Chrome, Edge, or Firefox can lock redaction on by configuring browser managed storage with:
+
+```json
+{
+  "redactForAi": true
+}
+```
+
+When enforced by managed policy, the redaction toggle is locked on in both the popup and options page.
 
 ## How detection works
 

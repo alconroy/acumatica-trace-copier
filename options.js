@@ -38,11 +38,20 @@ const WEBSITE = 'https://www.acugenconsulting.com/';
 const presetSelect = document.getElementById('preset');
 const promptArea = document.getElementById('prompt');
 const redactBox = document.getElementById('redact-for-ai');
+const redactLabel = document.getElementById('redact-label');
+const slowSqlInput = document.getElementById('slow-sql-ms');
+const nPlusOneInput = document.getElementById('n-plus-one');
 const statusEl = document.getElementById('status');
 const dirtyEl = document.getElementById('dirty');
 const previewEl = document.getElementById('prompt-preview');
 
-let saved = { prompt: '', theme: 'system', redactForAi: true };
+let managedRedaction = false;
+let saved = { prompt: '', theme: 'system', redactForAi: false, slowSqlMs: 100, nPlusOneExecutions: 10 };
+
+function parseNonNegativeInt(el, fallback, min) {
+  const n = Number(el && el.value);
+  return Number.isFinite(n) && n >= min ? Math.round(n) : fallback;
+}
 
 // ---------------------------------------------------------------- presets --
 
@@ -78,11 +87,21 @@ function renderPreview() {
 
 const themeInputs = Array.from(document.querySelectorAll('input[name=theme]'));
 const currentTheme = () => (themeInputs.find(input => input.checked) || { value: 'system' }).value;
-const snapshot = () => ({ prompt: promptArea.value.trim(), theme: currentTheme(), redactForAi: !!(redactBox && redactBox.checked) });
+const snapshot = () => ({
+  prompt: promptArea.value.trim(),
+  theme: currentTheme(),
+  redactForAi: managedRedaction ? true : !!(redactBox && redactBox.checked),
+  slowSqlMs: parseNonNegativeInt(slowSqlInput, 100, 0),
+  nPlusOneExecutions: parseNonNegativeInt(nPlusOneInput, 10, 2),
+});
 
 function refresh() {
   const now = snapshot();
-  dirtyEl.hidden = now.prompt === saved.prompt && now.theme === saved.theme && now.redactForAi === saved.redactForAi;
+  dirtyEl.hidden = now.prompt === saved.prompt
+    && now.theme === saved.theme
+    && now.redactForAi === saved.redactForAi
+    && now.slowSqlMs === saved.slowSqlMs
+    && now.nPlusOneExecutions === saved.nPlusOneExecutions;
   if (!dirtyEl.hidden && statusEl.textContent === 'Settings saved.') statusEl.textContent = '';
   renderPreview();
 }
@@ -107,6 +126,8 @@ presetSelect.addEventListener('change', () => {
 
 promptArea.addEventListener('input', () => { matchPreset(); refresh(); });
 if (redactBox) redactBox.addEventListener('change', refresh);
+if (slowSqlInput) slowSqlInput.addEventListener('input', refresh);
+if (nPlusOneInput) nPlusOneInput.addEventListener('input', refresh);
 
 document.querySelectorAll('[data-placeholder]').forEach(button => button.addEventListener('click', () => {
   const token = '{' + button.dataset.placeholder + '}';
@@ -130,14 +151,24 @@ document.getElementById('settings').addEventListener('submit', event => {
     return;
   }
   const theme = currentTheme();
-  const redactForAi = !!(redactBox && redactBox.checked);
-  chrome.storage.sync.set({ aiPrompt: text, theme: theme, redactForAi: redactForAi }, () => {
+  const redactForAi = managedRedaction ? true : !!(redactBox && redactBox.checked);
+  const slowSqlMs = parseNonNegativeInt(slowSqlInput, 100, 0);
+  const nPlusOneExecutions = parseNonNegativeInt(nPlusOneInput, 10, 2);
+  if (slowSqlInput) slowSqlInput.value = String(slowSqlMs);
+  if (nPlusOneInput) nPlusOneInput.value = String(nPlusOneExecutions);
+  chrome.storage.sync.set({
+    aiPrompt: text,
+    theme: theme,
+    redactForAi: redactForAi,
+    slowSqlMs: slowSqlMs,
+    nPlusOneExecutions: nPlusOneExecutions,
+  }, () => {
     const error = chrome.runtime.lastError;
     if (error) {
       statusEl.textContent = error.message || String(error);
       return;
     }
-    saved = { prompt: text, theme: theme, redactForAi: redactForAi };
+    saved = { prompt: text, theme: theme, redactForAi: redactForAi, slowSqlMs: slowSqlMs, nPlusOneExecutions: nPlusOneExecutions };
     statusEl.textContent = 'Settings saved.';
     refresh();
   });
@@ -145,15 +176,47 @@ document.getElementById('settings').addEventListener('submit', event => {
 
 // ------------------------------------------------------------------- load --
 
-chrome.storage.sync.get({ aiPrompt: ACU_DEFAULT_PROMPT, theme: 'system', redactForAi: true }, data => {
-  promptArea.value = (data && data.aiPrompt) || ACU_DEFAULT_PROMPT;
-  const theme = data && (data.theme === 'light' || data.theme === 'dark') ? data.theme : 'system';
-  themeInputs.forEach(input => { input.checked = input.value === theme; });
-  if (redactBox) redactBox.checked = data ? data.redactForAi !== false : true;
-  applyTheme(theme);
-  matchPreset();
-  saved = snapshot();
-  refresh();
+function readManagedPolicy(cb) {
+  try {
+    if (!chrome.storage || !chrome.storage.managed || typeof chrome.storage.managed.get !== 'function') {
+      cb({});
+      return;
+    }
+    chrome.storage.managed.get(['redactForAi'], data => {
+      if (chrome.runtime && chrome.runtime.lastError) { cb({}); return; }
+      cb(data || {});
+    });
+  } catch (e) {
+    cb({});
+  }
+}
+
+readManagedPolicy(managed => {
+  managedRedaction = !!(managed && managed.redactForAi === true);
+  chrome.storage.sync.get({
+    aiPrompt: ACU_DEFAULT_PROMPT,
+    theme: 'system',
+    redactForAi: false,
+    slowSqlMs: 100,
+    nPlusOneExecutions: 10,
+  }, data => {
+    promptArea.value = (data && data.aiPrompt) || ACU_DEFAULT_PROMPT;
+    const theme = data && (data.theme === 'light' || data.theme === 'dark') ? data.theme : 'system';
+    themeInputs.forEach(input => { input.checked = input.value === theme; });
+    if (redactBox) {
+      redactBox.checked = managedRedaction ? true : !!(data && data.redactForAi === true);
+      redactBox.disabled = managedRedaction;
+    }
+    if (managedRedaction && redactLabel) {
+      redactLabel.textContent = 'Redact sensitive data before Copy for AI (enforced by your organization administrator)';
+    }
+    if (slowSqlInput) slowSqlInput.value = String(Number.isFinite(Number(data && data.slowSqlMs)) ? Math.round(Number(data.slowSqlMs)) : 100);
+    if (nPlusOneInput) nPlusOneInput.value = String(Number.isFinite(Number(data && data.nPlusOneExecutions)) ? Math.round(Number(data.nPlusOneExecutions)) : 10);
+    applyTheme(theme);
+    matchPreset();
+    saved = snapshot();
+    refresh();
+  });
 });
 
 // ------------------------------------------------------------ page furniture --

@@ -1,6 +1,6 @@
 {
   "name": "acumatica-trace-copier",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "private": true,
   "description": "Browser extension that copies Acumatica trace exceptions and slow SQL performance summaries for debugging with AI.",
   "license": "MIT",

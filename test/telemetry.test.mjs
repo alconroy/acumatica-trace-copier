@@ -225,3 +225,93 @@ test('redactForAi masks hosts, tenants, users, emails, GUIDs, IPs and SQL litera
   const userMatches = res.text.match(/USER_1/g) || [];
   assert.equal(userMatches.length, 2);
 });
+
+test('extractPerformanceFromTelemetry respects custom slowSqlMs and nPlusOneExecutions thresholds', () => {
+  const payload = {
+    incidents: [
+      {
+        screenId: 'SO301000',
+        command: 'Save',
+        duration: 800,
+        sqlSamples: [
+          { tableList: 'SOLine', time: 65, executions: 6, rows: 120, sqlText: 'SELECT * FROM SOLine' },
+          { tableList: 'Customer', time: 20, executions: 1, rows: 1, sqlText: 'SELECT * FROM Customer' },
+        ],
+      },
+    ],
+  };
+
+  // Under defaults (100ms, 10x), neither query is flagged.
+  const def = T.extractPerformanceFromTelemetry(payload);
+  assert.equal(def.nPlusOneCount, 0);
+  assert.equal(def.slowSqlCount, 0);
+  assert.doesNotMatch(def.text, /POSSIBLE N\+1|SLOW >=/);
+
+  // Under stricter custom thresholds (50ms, 5x), the SOLine query triggers both flags.
+  const custom = T.extractPerformanceFromTelemetry(payload, { slowSqlMs: 50, nPlusOneExecutions: 5 });
+  assert.equal(custom.nPlusOneCount, 1);
+  assert.equal(custom.slowSqlCount, 1);
+  assert.match(custom.text, /\[HIGH EXECUTIONS \/ POSSIBLE N\+1\] \[SLOW >=50ms\]/);
+});
+
+test('extractCsvFromTelemetry builds a formula-safe RFC 4180 CSV of exceptions and SQL samples', () => {
+  const payload = {
+    incidents: [
+      {
+        screenId: 'SO301000',
+        requestType: 'Screen',
+        command: 'Save',
+        startTime: '2026-12-11T10:00:00Z',
+        duration: 1200,
+        messages: [
+          {
+            eventType: 'Error',
+            exceptionType: 'PX.Data.PXException',
+            dacDescriptorInfo: 'SOOrder',
+            message: '=HYPERLINK("http://evil.example"), bad value',
+            stackTrace: 'at Line1\nat Line2',
+          },
+        ],
+        sqlSamples: [
+          {
+            tableList: 'SOLine',
+            time: 250,
+            executions: 12,
+            rows: 500,
+            sqlText: 'SELECT "OrderNbr" FROM SOLine',
+            stackTrace: 'at PX.Objects.SO.SOOrderEntry.Persist()',
+          },
+        ],
+      },
+    ],
+  };
+
+  const out = T.extractCsvFromTelemetry(payload, {
+    slowSqlMs: 100,
+    nPlusOneExecutions: 10,
+    now: new Date('2026-12-11T12:00:00Z'),
+  });
+  assert.equal(out.rowCount, 2);
+  assert.equal(out.exceptionCount, 1);
+  assert.equal(out.sqlCount, 1);
+  assert.equal(out.filename, 'acumatica-trace-SO301000-2026-12-11.csv');
+  assert.match(out.csv, /^Type,Screen ID,Request Type,Command,/);
+  // Formula-guard check for direct cell
+  assert.equal(T.csvCell('=SUM(A1)'), "'=SUM(A1)");
+  assert.equal(T.csvCell('+cmd'), "'+cmd");
+  assert.equal(T.csvCell('-10'), "'-10");
+  assert.equal(T.csvCell('@mention'), "'@mention");
+  // Quoted SQL and flags present
+  assert.match(out.csv, /N\+1 \(>=10x\); Slow \(>=100ms\)/);
+  assert.match(out.csv, /""OrderNbr""/);
+});
+
+test('redactForAi is disabled by default (opt-in) across popup, options and content script', () => {
+  const popupHtml = readFileSync(path.join(root, 'popup.html'), 'utf8');
+  const optionsHtml = readFileSync(path.join(root, 'options.html'), 'utf8');
+  const contentJs = readFileSync(path.join(root, 'content.js'), 'utf8');
+  assert.doesNotMatch(popupHtml, /id="redactForAi"[^>]*checked/);
+  assert.doesNotMatch(optionsHtml, /id="redact-for-ai"[^>]*checked/);
+  assert.match(contentJs, /redactForAi:\s*false/);
+  assert.match(contentJs, /chrome\.storage\.managed/);
+});

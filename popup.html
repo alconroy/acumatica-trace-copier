@@ -80,11 +80,12 @@
 </head>
 <body>
   <h1>Acumatica Trace Copier</h1>
-  <label class="redact-row"><input type="checkbox" id="redactForAi" checked><span>🔒 Redact sensitive data for AI</span></label>
+  <label class="redact-row"><input type="checkbox" id="redactForAi"><span>🔒 Redact sensitive data for AI</span></label>
   <button id="copyAll">📋 Copy All Exceptions</button>
   <button id="copyAi" class="ai">🤖 Copy Exceptions for AI</button>
   <button id="copyPerf" class="perf">🐢 Copy Slow SQL &amp; Perf</button>
   <button id="copyPerfAi" class="ai">⚡ Copy Perf for AI</button>
+  <button id="exportCsv" class="secondary">⬇ Export Exceptions &amp; SQL CSV</button>
   <button id="pick" class="secondary">🎯 Pick Element</button>
   <div id="status"></div>
   <p>On an Acumatica trace page, a floating button also appears automatically. "Copy for AI" adds your configurable prompt above the trace. "Slow SQL &amp; Perf" captures slowest requests and SQL queries with stack traces.</p>
